@@ -39,6 +39,7 @@ func (s *Server) registerTransportTools(shouldRegister func(string) bool) {
 				mcp.Required(),
 				mcp.Description("Target package (DEVCLASS)"),
 			),
+			mcp.WithString("object_url", mcp.Description("ADT object path for CreateCorrectionRequest fallback (defaults to package URI)")),
 			mcp.WithString("transport_layer",
 				mcp.Description("Transport layer (optional)"),
 			),

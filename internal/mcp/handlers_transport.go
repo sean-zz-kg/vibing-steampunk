@@ -334,10 +334,15 @@ func (s *Server) handleCreateTransport(ctx context.Context, request mcp.CallTool
 
 	transportLayer, _ := request.GetArguments()["transport_layer"].(string)
 	transportType, _ := request.GetArguments()["type"].(string)
+	// The universal SAP tool reserves type for the operation name.
+	if transportType == "create_transport" {
+		transportType = getStringParam(request.GetArguments(), "request_type")
+	}
 	ctsProject, _ := request.GetArguments()["cts_project"].(string)
 	target, _ := request.GetArguments()["target"].(string)
 
 	opts := adt.CreateTransportOptions{
+		ObjectURL:      getStringParam(request.GetArguments(), "object_url"),
 		Description:    description,
 		Package:        pkg,
 		TransportLayer: transportLayer,

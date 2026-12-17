@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -257,7 +260,7 @@ func (c *Client) CreateTransport(ctx context.Context, objectURL string, descript
 		Accept:      acceptTransportOrganizerV1,
 	})
 	if err != nil {
-		return "", fmt.Errorf("create transport failed: %w", err)
+		return c.correctionAfterRejection(ctx, CreateTransportOptions{Description: description, Package: devClass, ObjectURL: objectURL}, err)
 	}
 
 	return parseCreateTransportResponse(resp.Body)
@@ -396,6 +399,7 @@ type TransportObjectV2 struct {
 // CreateTransportOptions for creating transport requests
 type CreateTransportOptions struct {
 	Description    string
+	ObjectURL      string // Optional ADT reference for CreateCorrectionRequest
 	Package        string
 	TransportLayer string
 	Type           string // "workbench" or "customizing"
@@ -800,10 +804,60 @@ func (c *Client) CreateTransportV2(ctx context.Context, opts CreateTransportOpti
 		Accept:      acceptTransportOrganizerV1,
 	})
 	if err != nil {
-		return "", fmt.Errorf("creating transport: %w", err)
+		return c.correctionAfterRejection(ctx, opts, err)
 	}
 
 	return parseCreateTransportResponse(resp.Body)
+}
+
+var correctionNumber = regexp.MustCompile(`^[A-Z0-9]{3}K[A-Z0-9]{6}$`)
+
+// Only retry a rejected action. A timeout or unreadable success may already
+// have created a request, so a second POST would risk a duplicate.
+func (c *Client) correctionAfterRejection(ctx context.Context, opts CreateTransportOptions, cause error) (string, error) {
+	var api *APIError
+	if !errors.As(cause, &api) || api.StatusCode != http.StatusBadRequest ||
+		!strings.Contains(api.Message, "ADT_TM_COMMON_EXCEPTION") ||
+		!strings.Contains(strings.Join(strings.Fields(strings.ToLower(api.Message)), " "), "user action is not supported") {
+		return "", fmt.Errorf("creating transport: %w", cause)
+	}
+
+	// The correction endpoint derives the target from the package/layer.
+	if opts.Package == "" || (opts.Type != "" && !strings.EqualFold(opts.Type, "workbench")) ||
+		opts.CTSProject != "" || c.config.CTSProject != "" || opts.Target != "" || c.config.TransportTarget != "" {
+		return "", fmt.Errorf("CreateCorrectionRequest requires a workbench package without an explicit target or CTS project: %w", cause)
+	}
+	ref := opts.ObjectURL
+	if ref == "" {
+		ref = "/sap/bc/adt/packages/" + url.PathEscape(strings.ToUpper(opts.Package))
+	}
+	body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<asx:abap xmlns:asx="http://www.sap.com/abapxml" version="1.0">
+ <asx:values><DATA>
+  <DEVCLASS>%s</DEVCLASS><REQUEST_TEXT>%s</REQUEST_TEXT>
+  <REF>%s</REF><OPERATION>I</OPERATION>
+ </DATA></asx:values>
+</asx:abap>`, escapeXML(opts.Package), escapeXML(opts.Description), escapeXML(ref))
+	query := url.Values{}
+	if opts.TransportLayer != "" {
+		query.Set("transportLayer", opts.TransportLayer)
+	}
+	resp, err := c.transport.Request(ctx, "/sap/bc/adt/cts/transports", &RequestOptions{
+		Method:      http.MethodPost,
+		Query:       query,
+		Body:        []byte(body),
+		ContentType: "application/vnd.sap.as+xml; charset=UTF-8; dataname=com.sap.adt.CreateCorrectionRequest",
+		Accept:      "text/plain",
+	})
+	if err != nil {
+		return "", fmt.Errorf("CreateCorrectionRequest after unsupported organizer action: %w", err)
+	}
+	value := strings.TrimRight(strings.TrimSpace(string(resp.Body)), "/")
+	number := value[strings.LastIndexByte(value, '/')+1:]
+	if !correctionNumber.MatchString(number) {
+		return "", fmt.Errorf("CreateCorrectionRequest returned no valid number; check SAP before retrying")
+	}
+	return number, nil
 }
 
 // newRequestBody is the body ADT's transportrequests endpoint takes to create a
