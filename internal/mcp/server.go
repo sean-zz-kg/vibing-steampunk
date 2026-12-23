@@ -68,6 +68,7 @@ type Server struct {
 
 // Config holds MCP server configuration.
 type Config struct {
+	isolatedCache bool // Per-destination memory cache, never share a SQLite file.
 	// SAP connection settings
 	BaseURL            string
 	Username           string
@@ -273,7 +274,7 @@ func NewServer(cfg *Config) *Server {
 				ttl = d
 			}
 		}
-		if path := strings.TrimSpace(os.Getenv("VSP_CACHE_PATH")); path != "" {
+		if path := strings.TrimSpace(os.Getenv("VSP_CACHE_PATH")); path != "" && !cfg.isolatedCache {
 			if store, err := cache.NewResponseStore(path); err == nil {
 				opts = append(opts, adt.WithCacheStore(store, ttl))
 			} else {

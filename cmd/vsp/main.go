@@ -266,6 +266,9 @@ func init() {
 }
 
 func runServer(cmd *cobra.Command, args []string) error {
+	if cmd.Flags().Changed("destinations") {
+		return serveDestinations(cmd)
+	}
 	// Resolve configuration with priority: flags > env vars > defaults
 	resolveConfig(cmd)
 
