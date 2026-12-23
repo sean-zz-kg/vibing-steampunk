@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/oisee/vibing-steampunk/internal/mcp"
@@ -15,8 +16,13 @@ import (
 
 var destinationsFile string
 
+var (
+	destinationClient   = regexp.MustCompile("^[0-9]{3}$")
+	destinationLanguage = regexp.MustCompile("^[A-Za-z]{2}$")
+)
+
 func init() {
-	rootCmd.Flags().StringVar(&destinationsFile, "destinations", "", "stdio SAP tool: DEV (default) and read-only QAS from destination.json")
+	rootCmd.Flags().StringVar(&destinationsFile, "destinations", "", "stdio SAP tool: load named connections from a JSON file")
 }
 
 // The file is data only. Never execute command/cwd, set process environment
@@ -27,26 +33,43 @@ func loadDestinations(path string) (map[string]*mcp.Config, error) {
 		return nil, err
 	}
 	var profiles map[string]struct {
-		Env  map[string]string
-		Args []string
+		Default bool
+		Env     map[string]string
+		Args    []string
 	}
 	if json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &profiles) != nil {
 		return nil, errors.New("invalid destinations JSON")
 	}
 	out := map[string]*mcp.Config{}
-	for _, name := range []string{"DEV", "QAS"} {
-		p := profiles[name]
+	if len(profiles) == 0 {
+		return nil, errors.New("at least one destination is required")
+	}
+	hasDefault := false
+	for name, p := range profiles {
+		if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "\r\n\t") {
+			return nil, errors.New("invalid destination name")
+		}
+		if p.Default && hasDefault {
+			return nil, errors.New("only one default destination is allowed")
+		}
+		hasDefault = hasDefault || p.Default
 		e := p.Env
-		c := &mcp.Config{Mode: "hyperfocused", Transport: "stdio", Build: sweepBuild(), BaseURL: strings.TrimRight(strings.TrimSpace(e["SAP_URL"]), "/"), Client: e["SAP_CLIENT"], Language: e["SAP_LANGUAGE"], Username: e["SAP_USER"], Password: e["SAP_PASSWORD"]}
+		c := &mcp.Config{
+			DefaultDestination: p.Default, Mode: "hyperfocused", Transport: "stdio", Build: sweepBuild(),
+			BaseURL:  strings.TrimRight(strings.TrimSpace(e["SAP_URL"]), "/"),
+			Client:   strings.TrimSpace(e["SAP_CLIENT"]),
+			Language: strings.TrimSpace(e["SAP_LANGUAGE"]),
+			Username: e["SAP_USER"], Password: e["SAP_PASSWORD"],
+		}
 		u, err := url.Parse(c.BaseURL)
 		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(c.Username) == "" || strings.TrimSpace(c.Password) == "" {
 			return nil, fmt.Errorf("%s: invalid SAP connection settings", name)
 		}
-		if c.Language == "" {
-			c.Language = "EN"
+		if !destinationClient.MatchString(c.Client) {
+			return nil, fmt.Errorf("%s: SAP_CLIENT is required and must contain three digits", name)
 		}
-		if name == "DEV" && c.Client != "300" || name == "QAS" && c.Client != "888" {
-			return nil, fmt.Errorf("%s: unexpected SAP client", name)
+		if !destinationLanguage.MatchString(c.Language) {
+			return nil, fmt.Errorf("%s: SAP_LANGUAGE is required and must contain two letters", name)
 		}
 		for _, arg := range p.Args {
 			switch arg {
@@ -62,8 +85,7 @@ func loadDestinations(path string) (map[string]*mcp.Config, error) {
 				return nil, fmt.Errorf("%s: unsupported destination argument", name)
 			}
 		}
-		if name == "QAS" {
-			c.ReadOnly = true
+		if c.ReadOnly {
 			c.TransportReadOnly = true
 			c.AllowTransportableEdits = false
 		}
@@ -80,5 +102,5 @@ func serveDestinations(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	return serveMCP(cmd, func() error { return mcp.ServeDestinations(profiles["DEV"], profiles["QAS"]) })
+	return serveMCP(cmd, func() error { return mcp.ServeDestinations(profiles) })
 }

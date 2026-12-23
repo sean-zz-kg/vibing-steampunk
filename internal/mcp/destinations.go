@@ -2,36 +2,67 @@ package mcp
 
 import (
 	"context"
-	"github.com/mark3labs/mcp-go/mcp"
+	"errors"
+	"sort"
 	"strings"
+
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // Separate clients own cookies, locks, feature probes, caches and async tasks.
-// Build DEV last: only DEV can use the legacy process-wide debugger terminal.
-func ServeDestinations(devCfg, qasCfg *Config) error {
-	devCfg.isolatedCache = true
-	qasCfg.isolatedCache = true
-	qasCfg.ReadOnly = true
-	qasCfg.TransportReadOnly = true
-	qasCfg.AllowTransportableEdits = false
-	qas := NewServer(qasCfg)
-	defer qas.adtClient.CloseTransport()
-	dev := NewServer(devCfg)
-	registerDestinations(dev, qas)
-	return dev.ServeStdio()
+func ServeDestinations(profiles map[string]*Config) error {
+	if len(profiles) == 0 {
+		return errors.New("no destinations configured")
+	}
+	servers := make(map[string]*Server, len(profiles))
+	for name, cfg := range profiles {
+		cfg.isolatedCache = true
+		srv := NewServer(cfg)
+		srv.adtClient.CaptureTerminalID()
+		servers[name] = srv
+	}
+	host := registerDestinations(servers)
+	for _, srv := range servers {
+		if srv != host {
+			defer srv.adtClient.CloseTransport()
+			defer srv.closeDebugSession(context.Background())
+		}
+	}
+	return host.ServeStdio()
 }
 
-func registerDestinations(dev, qas *Server) {
-	tool := dev.mcpServer.ListTools()["SAP"].Tool
-	mcp.WithString("destination", mcp.Enum("DEV", "QAS"), mcp.Description("Top-level SAP destination for this call only. Omit for DEV. QAS is read-only."))(&tool)
-	tool.Description = "destination: DEV (default) or QAS (read-only). Specify on each call.\n" + tool.Description
-	dev.mcpServer.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+// The host supplies stdio only. Every call selects its own server, even
+// when the previous call used a different connection.
+func registerDestinations(servers map[string]*Server) *Server {
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	defaultName := ""
+	var list []map[string]any
+	for _, name := range names {
+		c := servers[name].config
+		if c.DefaultDestination {
+			defaultName = name
+		}
+		list = append(list, map[string]any{"name": name, "client": c.Client, "language": c.Language, "read_only": c.ReadOnly, "transport_read_only": c.TransportReadOnly, "default": c.DefaultDestination})
+	}
+	host := servers[names[0]]
+	tool := host.mcpServer.ListTools()["SAP"].Tool
+	hint := "Required for each SAP operation."
+	if defaultName != "" {
+		hint = "Omit to use " + defaultName + "."
+	}
+	mcp.WithString("destination", mcp.Enum(names...), mcp.Description("Top-level destination for this call. "+hint))(&tool)
+	tool.Description = "Use action=destinations to list configured systems and permissions locally. " + hint + "\n" + tool.Description
+	host.mcpServer.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := req.GetArguments()
 		for k := range args {
 			switch k {
 			case "action", "target", "params", "destination":
 			default:
-				return newToolResultError("Unexpected SAP argument. Use top-level destination DEV or QAS."), nil
+				return newToolResultError("Unexpected SAP argument. Use a top-level destination."), nil
 			}
 		}
 		params := getObject(args, "params")
@@ -43,30 +74,34 @@ func registerDestinations(dev, qas *Server) {
 				return newToolResultError("destination must be top-level"), nil
 			}
 		}
-		dst := "DEV"
+		dst := defaultName
 		if v, ok := args["destination"]; ok {
 			dst, _ = v.(string)
-		}
-		switch dst {
-		case "DEV":
-			return dev.handleUniversalTool(ctx, req)
-		case "QAS":
-			if !qasRead(args, params) {
-				return newToolResultError("QAS is read-only: action denied before dispatch"), nil
+			if servers[dst] == nil {
+				return newToolResultError("Unknown destination. Use action=destinations."), nil
 			}
-			if refusal := qas.identityRefusal(ctx, req); refusal != nil {
-				return refusal, nil
-			}
-			return qas.handleUniversalTool(ctx, req)
-		default:
-			return newToolResultError("Unknown destination: expected DEV or QAS"), nil
 		}
+		if strings.EqualFold(firstParam(args, "action"), "destinations") {
+			return newToolResultJSON(map[string]any{"destinations": list}), nil
+		}
+		srv := servers[dst]
+		if srv == nil {
+			return newToolResultError("No default configured. Specify destination."), nil
+		}
+		if srv.config.ReadOnly && !destinationRead(args, params) {
+			return newToolResultError(dst + " is read-only: action denied before dispatch"), nil
+		}
+		if refusal := srv.identityRefusal(ctx, req); refusal != nil {
+			return refusal, nil
+		}
+		return srv.handleUniversalTool(ctx, req)
 	})
+	return host
 }
 
 // Deny by default, including RFC, execution and new actions. ADT's read-only
 // controls remain active independently of this dispatch check.
-func qasRead(args, params map[string]any) bool {
+func destinationRead(args, params map[string]any) bool {
 	switch strings.ToLower(firstParam(args, "action")) {
 	case "", "info", "help", "read", "search", "grep", "revisions":
 		return true

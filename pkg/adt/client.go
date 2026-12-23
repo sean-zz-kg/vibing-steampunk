@@ -9,8 +9,9 @@ import (
 
 // Client is the main ADT API client.
 type Client struct {
-	transport *Transport
-	config    *Config
+	terminalID string
+	transport  *Transport
+	config     *Config
 
 	// Keep-alive goroutine management
 	keepAliveCancel context.CancelFunc

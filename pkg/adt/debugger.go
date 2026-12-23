@@ -98,6 +98,16 @@ func getTerminalID() string {
 	return "vsp-mcp-default"
 }
 
+// CaptureTerminalID preserves this connection's debugger identity before
+// another server configures the process-wide legacy default.
+func (c *Client) CaptureTerminalID() { c.terminalID = getTerminalID() }
+func (c *Client) debugTerminalID() string {
+	if c.terminalID != "" {
+		return c.terminalID
+	}
+	return getTerminalID()
+}
+
 // Breakpoint represents an ABAP debugger breakpoint.
 type Breakpoint struct {
 	ID        string         `json:"id"`
@@ -172,6 +182,9 @@ func (c *Client) SetExternalBreakpoint(ctx context.Context, req *BreakpointReque
 		req.DebuggingMode = DebuggingModeUser
 	}
 
+	if req.TerminalID == "" {
+		req.TerminalID = c.debugTerminalID()
+	}
 	body, err := buildBreakpointRequestXML(req)
 	if err != nil {
 		return nil, fmt.Errorf("building breakpoint request: %w", err)
@@ -200,7 +213,7 @@ func (c *Client) GetExternalBreakpoints(ctx context.Context, user string) (*Brea
 	query.Set("debuggingMode", string(DebuggingModeUser))
 	// All four parameters required - terminalId identifies this vsp session
 	query.Set("requestUser", user)
-	query.Set("terminalId", getTerminalID())
+	query.Set("terminalId", c.debugTerminalID())
 	query.Set("ideId", "vsp")
 
 	resp, err := c.transport.Request(ctx, "/sap/bc/adt/debugger/breakpoints", &RequestOptions{
@@ -229,7 +242,7 @@ func (c *Client) DeleteExternalBreakpoint(ctx context.Context, breakpointID stri
 	query.Set("debuggingMode", string(DebuggingModeUser))
 	// All parameters required - terminalId identifies this vsp session
 	query.Set("requestUser", user)
-	query.Set("terminalId", getTerminalID())
+	query.Set("terminalId", c.debugTerminalID())
 	query.Set("ideId", "vsp")
 
 	endpoint := fmt.Sprintf("/sap/bc/adt/debugger/breakpoints/%s", url.PathEscape(breakpointID))
@@ -572,7 +585,7 @@ func (c *Client) DebuggerListen(ctx context.Context, opts *ListenOptions) (*List
 		opts.IdeID = "vsp"
 	}
 	if opts.TerminalID == "" {
-		opts.TerminalID = getTerminalID()
+		opts.TerminalID = c.debugTerminalID()
 	}
 	if opts.TimeoutSeconds == 0 {
 		opts.TimeoutSeconds = 240
@@ -643,7 +656,7 @@ func (c *Client) DebuggerCheckListener(ctx context.Context, opts *ListenOptions)
 		opts.IdeID = "vsp"
 	}
 	if opts.TerminalID == "" {
-		opts.TerminalID = getTerminalID()
+		opts.TerminalID = c.debugTerminalID()
 	}
 
 	query := url.Values{}
@@ -688,7 +701,7 @@ func (c *Client) DebuggerStopListener(ctx context.Context, opts *ListenOptions) 
 		opts.IdeID = "vsp"
 	}
 	if opts.TerminalID == "" {
-		opts.TerminalID = getTerminalID()
+		opts.TerminalID = c.debugTerminalID()
 	}
 
 	query := url.Values{}

@@ -9,7 +9,7 @@ import (
 func TestDestinationGuard(t *testing.T) {
 	dev := NewServer(&Config{Mode: "hyperfocused"})
 	qas := NewServer(&Config{Mode: "hyperfocused", ReadOnly: true})
-	registerDestinations(dev, qas)
+	registerDestinations(map[string]*Server{"DEV": dev, "QAS": qas})
 	handler := dev.mcpServer.ListTools()["SAP"].Handler
 	for _, args := range []map[string]any{
 		{"destination": nil}, {"destination": "TYPO"}, {"params": map[string]any{"destination": "QAS"}}, {"destinaton": "QAS"},
@@ -28,7 +28,7 @@ func TestDestinationGuard(t *testing.T) {
 }
 func TestDestinationReadPolicy(t *testing.T) {
 	for _, a := range []string{"search", "query", "read", "info", "grep", "revisions"} {
-		if !qasRead(map[string]any{"action": a}, map[string]any{"sql": "SELECT mandt FROM t000"}) {
+		if !destinationRead(map[string]any{"action": a}, map[string]any{"sql": "SELECT mandt FROM t000"}) {
 			t.Error(a)
 		}
 	}
